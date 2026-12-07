@@ -43,6 +43,8 @@ class GeminiLive(
     private val bargeIn: Boolean,
     private val inputDevice: AudioDeviceInfo?,
     private val callAudio: Boolean,
+    /** When true, 16 kHz mono PCM arrives via [pushExternalAudio] instead of Android AudioRecord. */
+    private val useExternalAudio: Boolean = false,
     private val frameSource: () -> ByteArray?,
     private val events: Events,
 ) {
@@ -137,6 +139,7 @@ class GeminiLive(
   @Volatile private var closedReported = false
 
   private val voiceQueue = LinkedBlockingQueue<ByteArray>()
+  private val externalAudioQueue = LinkedBlockingQueue<ByteArray>()
   @Volatile private var track: AudioTrack? = null
   @Volatile private var speaking = false
   // Bumped on every interruption so the player drops the chunk it is in the middle of.
@@ -147,9 +150,18 @@ class GeminiLive(
   fun start() {
     val request = Request.Builder().url("$URL?key=$apiKey").build()
     socket = client.newWebSocket(request, listener)
-    threads += thread("gemini-mic") { micLoop() }
+    threads +=
+        if (useExternalAudio) thread("gemini-stream-mic") { externalMicLoop() }
+        else thread("gemini-mic") { micLoop() }
     threads += thread("gemini-voice") { voiceLoop() }
     threads += thread("gemini-video") { videoLoop() }
+  }
+
+  /** Feeds 16 kHz mono 16-bit PCM from the glasses' in-stream audio channel. */
+  fun pushExternalAudio(pcm: ByteArray) {
+    if (stopped || !useExternalAudio || pcm.isEmpty()) return
+    while (externalAudioQueue.size > 30) externalAudioQueue.poll()
+    externalAudioQueue.offer(pcm)
   }
 
   /** Safe to call from any thread, more than once. No [Events.onClosed] follows a stop. */
@@ -160,6 +172,7 @@ class GeminiLive(
     ready = false
     runCatching { socket?.close(1000, "bye") }
     voiceQueue.clear()
+    externalAudioQueue.clear()
     runCatching { track?.pause() }
     threads.forEach { it.interrupt() }
   }
@@ -221,6 +234,7 @@ class GeminiLive(
     ready = false
     stopped = true
     voiceQueue.clear()
+    externalAudioQueue.clear()
     threads.forEach { it.interrupt() }
     events.onClosed(reason, wasReady)
   }
@@ -293,6 +307,24 @@ class GeminiLive(
 
   // ---- microphone up ----
 
+  private fun externalMicLoop() {
+    val head = "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=$MIC_RATE\",\"data\":\""
+    var logged = false
+    while (!stopped) {
+      val pcm = externalAudioQueue.poll(250, TimeUnit.MILLISECONDS) ?: continue
+      if (!ready) continue
+      if (!logged) {
+        logged = true
+        events.onLog("Microphone: glasses in-stream PCM")
+      }
+      val muted = !bargeIn && speaking
+      val payload =
+          if (muted) Base64.encodeToString(ByteArray(pcm.size), Base64.NO_WRAP)
+          else Base64.encodeToString(pcm, Base64.NO_WRAP)
+      socket?.send("$head$payload\"}}}")
+    }
+  }
+
   @SuppressLint("MissingPermission")
   private fun micLoop() {
     val minSize =
@@ -305,11 +337,14 @@ class GeminiLive(
       events.onLog("The microphone does not support 16 kHz")
       return
     }
-    // The call-audio source is the one Android runs echo cancellation on, which is what lets the
-    // model keep listening while it talks.
+    // Only use VOICE_COMMUNICATION when HFP call audio is requested; in A2DP mode, plain MIC
+    // avoids triggering Android's Bluetooth SCO/HFP link (which drops camera on fw 129).
+    val source =
+        if (callAudio) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        else MediaRecorder.AudioSource.MIC
     val record =
         AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            source,
             MIC_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -367,8 +402,10 @@ class GeminiLive(
       events.onLog("The speaker does not support 24 kHz")
       return
     }
+    // USAGE_MEDIA routes Gemini's voice over Bluetooth A2DP straight to the glasses speakers
+    // without opening a call/HFP channel.
     val usage =
-        if (callAudio) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT
+        if (callAudio) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
     val player =
         AudioTrack.Builder()
             .setAudioAttributes(

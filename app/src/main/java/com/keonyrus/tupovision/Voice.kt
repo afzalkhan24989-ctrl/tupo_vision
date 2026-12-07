@@ -210,6 +210,17 @@ object AudioRouter {
         .getOrNull()
   }
 
+  /** The phone's built-in microphone, used when playing over Bluetooth A2DP without HFP/SCO. */
+  fun builtInMic(context: Context): AudioDeviceInfo? {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    return runCatching {
+          audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+          }
+        }
+        .getOrNull()
+  }
+
   /** Returns true when microphone and speaker are now on a Bluetooth headset. */
   suspend fun enable(context: Context): Boolean {
     if (routed) return true

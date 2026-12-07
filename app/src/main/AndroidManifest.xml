@@ -114,7 +114,7 @@
         <service
             android:name=".MediaWatchService"
             android:exported="true"
-            android:label="Tupo Vision standby"
+            android:label="Khan Gemini Ray Ban standby"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

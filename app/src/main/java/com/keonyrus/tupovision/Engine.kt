@@ -17,6 +17,8 @@ import androidx.browser.customtabs.CustomTabsIntent
 import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.Stream
 import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.types.AudioCodec
+import com.meta.wearable.dat.camera.types.AudioSampleRate
 import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.StreamState
@@ -53,6 +55,16 @@ const val DEFAULT_MODEL = "gpt-6.1-sol"
 /** Shown until the account's own list is read from the API. */
 val FALLBACK_MODELS: List<String> = listOf("gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna")
 
+enum class LiveAudioMode(val id: String, val label: String) {
+  A2DP("a2dp", "Phone mic + Glasses speakers (stable)"),
+  IN_STREAM("stream", "Glasses mic in-stream (no HFP)"),
+  HFP("hfp", "Glasses mic — Bluetooth call (HFP)");
+
+  companion object {
+    fun fromId(id: String?): LiveAudioMode = entries.firstOrNull { it.id == id } ?: A2DP
+  }
+}
+
 enum class Phase(val label: String) {
   IDLE("Stopped"),
   CONNECTING("Connecting"),
@@ -85,6 +97,8 @@ data class UiState(
     val model: String = DEFAULT_MODEL,
     val models: List<String> = FALLBACK_MODELS,
     val glassesMic: Boolean = true,
+    val liveAudioMode: LiveAudioMode = LiveAudioMode.A2DP,
+    val videoQuality: VideoQuality = VideoQuality.MEDIUM,
     val photoMode: Boolean = false,
     val wakeWord: String = "",
     val language: String = "en-US",
@@ -142,6 +156,7 @@ object Engine {
   private var stream: Stream? = null
   private val sessionJobs = ArrayList<Job>()
   private var sessionStarted = false
+  private var sessionStartedAt = 0L
   private var streaming = false
   private var serviceStarted = false
 
@@ -167,11 +182,16 @@ object Engine {
   fun attach(application: Application) {
     app = application
     val prefs = prefs()
+    val savedQuality =
+        runCatching { VideoQuality.valueOf(prefs.getString("video_quality", "") ?: "") }
+            .getOrDefault(VideoQuality.MEDIUM)
     update {
       it.copy(
           signedIn = ChatGptAuth.isSignedIn(app),
           model = prefs.getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL,
           glassesMic = prefs.getBoolean("glasses_mic", true),
+          liveAudioMode = LiveAudioMode.fromId(prefs.getString("live_audio_mode", null)),
+          videoQuality = savedQuality,
           photoMode = prefs.getBoolean("photo_mode", false),
           wakeWord = prefs.getString("wake_word", "") ?: "",
           language = prefs.getString("language", null) ?: Locale.getDefault().toLanguageTag(),
@@ -356,6 +376,16 @@ object Engine {
   fun setGlassesMic(value: Boolean) {
     update { it.copy(glassesMic = value) }
     prefs().edit().putBoolean("glasses_mic", value).apply()
+  }
+
+  fun setLiveAudioMode(value: LiveAudioMode) {
+    update { it.copy(liveAudioMode = value) }
+    prefs().edit().putString("live_audio_mode", value.id).apply()
+  }
+
+  fun setVideoQuality(value: VideoQuality) {
+    update { it.copy(videoQuality = value) }
+    prefs().edit().putString("video_quality", value.name).apply()
   }
 
   fun setPhotoMode(value: Boolean) {
@@ -663,6 +693,7 @@ object Engine {
     when (value) {
       DeviceSessionState.STARTED -> {
         sessionStarted = true
+        sessionStartedAt = SystemClock.elapsedRealtime()
         if (camera == null) attachCamera(current) else resumeIfReady()
       }
       DeviceSessionState.PAUSED -> {
@@ -671,7 +702,19 @@ object Engine {
       }
       DeviceSessionState.STOPPED -> {
         if (_state.value.running) {
+          val elapsed = SystemClock.elapsedRealtime() - sessionStartedAt
           log("The glasses ended the session")
+          if (
+              _state.value.liveMode &&
+                  _state.value.liveAudioMode == LiveAudioMode.HFP &&
+                  elapsed < 15_000L
+          ) {
+            fail(
+                "Glasses dropped the session right after HFP mic opened (known Meta firmware bug). " +
+                    "Switch Live audio mode to 'Phone mic + Glasses speakers (stable)' or " +
+                    "'Glasses mic in-stream (no HFP)' in Settings.",
+            )
+          }
           shutdown()
         }
       }
@@ -680,8 +723,20 @@ object Engine {
   }
 
   private fun attachCamera(current: DeviceSession) {
+    val useInStreamAudio =
+        _state.value.liveMode && _state.value.liveAudioMode == LiveAudioMode.IN_STREAM
+    val config =
+        if (useInStreamAudio) {
+          StreamConfiguration(
+              audioCodec = AudioCodec.PCM(AudioSampleRate.RATE_16000, 1),
+              videoQuality = _state.value.videoQuality,
+              frameRate = 7,
+          )
+        } else {
+          StreamConfiguration(videoQuality = _state.value.videoQuality, frameRate = 7)
+        }
     current
-        .addCamera(StreamConfiguration(videoQuality = VideoQuality.HIGH, frameRate = 7))
+        .addCamera(config)
         .fold(
             onSuccess = { added ->
               camera = added
@@ -691,6 +746,22 @@ object Engine {
                   scope.launch(Dispatchers.Default) {
                     video.videoStream.collect { frame -> Frames.offer(frame) }
                   }
+              if (useInStreamAudio) {
+                sessionJobs +=
+                    scope.launch(Dispatchers.Default) {
+                      video.audioStream.collect { audioFrame ->
+                        val buf = audioFrame.buffer
+                        val size = buf.remaining()
+                        if (size > 0) {
+                          val bytes = ByteArray(size)
+                          val pos = buf.position()
+                          buf.get(bytes)
+                          buf.position(pos)
+                          live?.pushExternalAudio(bytes)
+                        }
+                      }
+                    }
+              }
               sessionJobs += scope.launch { video.state.collect { onStreamState(it) } }
               sessionJobs +=
                   scope.launch {
@@ -1090,10 +1161,22 @@ object Engine {
         shutdown()
         return@launch
       }
-      val wantGlasses = _state.value.glassesMic
-      val onGlasses = AudioRouter.enableCall(app, wantGlasses)
-      if (wantGlasses && !onGlasses) {
-        log("Glasses audio unavailable over Bluetooth, using the phone")
+      when (_state.value.liveAudioMode) {
+        LiveAudioMode.A2DP -> {
+          // Keep Bluetooth in normal A2DP mode so HFP/SCO never opens and kills the camera.
+          AudioRouter.disable(app)
+          log("Audio: phone mic + glasses speakers (A2DP, no HFP)")
+        }
+        LiveAudioMode.IN_STREAM -> {
+          AudioRouter.disable(app)
+          log("Audio: glasses in-stream PCM mic (no HFP)")
+        }
+        LiveAudioMode.HFP -> {
+          val onGlasses = AudioRouter.enableCall(app, true)
+          if (!onGlasses) {
+            log("Glasses HFP audio unavailable over Bluetooth, using the phone")
+          }
+        }
       }
       if (voiceActive) connectLive(key)
     }
@@ -1102,6 +1185,13 @@ object Engine {
   private fun connectLive(key: String) {
     live?.stop()
     val events = LiveEvents()
+    val mode = _state.value.liveAudioMode
+    val inputDevice =
+        when (mode) {
+          LiveAudioMode.A2DP -> AudioRouter.builtInMic(app)
+          LiveAudioMode.IN_STREAM -> null
+          LiveAudioMode.HFP -> AudioRouter.inputDevice(app)
+        }
     val session =
         GeminiLive(
             apiKey = key,
@@ -1110,8 +1200,9 @@ object Engine {
             resumeHandle = if (liveAttempt == 0) liveHandle else null,
             fullSetup = liveAttempt < 2,
             bargeIn = _state.value.bargeIn,
-            inputDevice = AudioRouter.inputDevice(app),
-            callAudio = AudioRouter.isRouted,
+            inputDevice = inputDevice,
+            callAudio = mode == LiveAudioMode.HFP && AudioRouter.isRouted,
+            useExternalAudio = mode == LiveAudioMode.IN_STREAM,
             frameSource = { Frames.latestJpeg(LIVE_JPEG_QUALITY) },
             events = events,
         )
