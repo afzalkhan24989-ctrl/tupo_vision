@@ -4,10 +4,14 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -69,6 +73,11 @@ private val Warning = Color(0xFFFFB454)
 
 class MainActivity : ComponentActivity() {
 
+  companion object {
+    const val ACTION_START_GEMINI_LIVE = "com.keonyrus.tupovision.START_GEMINI_LIVE"
+    const val ACTION_TOGGLE_GEMINI_LIVE = "com.keonyrus.tupovision.TOGGLE_GEMINI_LIVE"
+  }
+
   private val androidPermissions =
       registerForActivityResult(RequestMultiplePermissions()) { Engine.refreshEnvironment() }
 
@@ -93,6 +102,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    updateLockScreenFlags(intent)
     enableEdgeToEdge()
     setContent {
       val state by Engine.state.collectAsStateWithLifecycle()
@@ -108,15 +118,71 @@ class MainActivity : ComponentActivity() {
               onStart = { Engine.start(::requestWearablesPermission) },
               onCopyLog = ::copyLog,
               onNotificationAccess = ::openNotificationAccess,
+              onAutoStartChange = { enabled ->
+                Engine.setAutoStartGemini(enabled)
+                updateLockScreenFlags(intent)
+              },
+              onPinShortcut = ::pinGeminiShortcut,
+              onAssistantSettings = ::openAssistantSettings,
           )
         }
       }
     }
+    if (savedInstanceState == null) {
+      handleLaunchIntent(intent)
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    updateLockScreenFlags(intent)
+    handleLaunchIntent(intent)
   }
 
   override fun onResume() {
     super.onResume()
     Engine.refreshEnvironment()
+  }
+
+  private fun isShortcutIntent(intent: Intent?): Boolean =
+      when (intent?.action) {
+        ACTION_START_GEMINI_LIVE,
+        ACTION_TOGGLE_GEMINI_LIVE,
+        Intent.ACTION_ASSIST,
+        Intent.ACTION_VOICE_COMMAND -> true
+        else -> false
+      }
+
+  private fun updateLockScreenFlags(intent: Intent?) {
+    val allowOnLockScreen = isShortcutIntent(intent) || Engine.state.value.autoStartGemini
+    setShowWhenLocked(allowOnLockScreen)
+    setTurnScreenOn(allowOnLockScreen)
+  }
+
+  private fun handleLaunchIntent(intent: Intent?) {
+    if (intent == null) return
+    val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+    when (intent.action) {
+      ACTION_TOGGLE_GEMINI_LIVE,
+      Intent.ACTION_ASSIST,
+      Intent.ACTION_VOICE_COMMAND -> {
+        if (!fromHistory) {
+          val stopped = Engine.toggleGeminiLiveFromShortcut(::requestWearablesPermission)
+          if (stopped) moveTaskToBack(true)
+        }
+      }
+      ACTION_START_GEMINI_LIVE -> {
+        if (!fromHistory) {
+          Engine.startGeminiLiveFromShortcut(::requestWearablesPermission)
+        }
+      }
+      Intent.ACTION_MAIN -> {
+        if (!fromHistory && Engine.state.value.autoStartGemini && !Engine.state.value.running) {
+          Engine.startGeminiLiveFromShortcut(::requestWearablesPermission)
+        }
+      }
+    }
   }
 
   private fun requestAndroidPermissions() {
@@ -141,6 +207,39 @@ class MainActivity : ComponentActivity() {
     runCatching { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
   }
 
+  private fun pinGeminiShortcut() {
+    val manager = getSystemService(ShortcutManager::class.java)
+    if (manager == null || !manager.isRequestPinShortcutSupported) {
+      Toast.makeText(
+              this,
+              "Long-press the Tupo Vision icon on your home screen to add the Gemini Live shortcut.",
+              Toast.LENGTH_LONG,
+          )
+          .show()
+      return
+    }
+    val launch =
+        Intent(this, MainActivity::class.java)
+            .setAction(ACTION_TOGGLE_GEMINI_LIVE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    val shortcut =
+        ShortcutInfo.Builder(this, "pinned_gemini_live")
+            .setShortLabel(getString(R.string.shortcut_gemini_live_short))
+            .setLongLabel(getString(R.string.shortcut_gemini_live_long))
+            .setIcon(Icon.createWithResource(this, R.drawable.ic_launcher))
+            .setIntent(launch)
+            .build()
+    manager.requestPinShortcut(shortcut, null)
+  }
+
+  private fun openAssistantSettings() {
+    try {
+      startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+    } catch (e: Exception) {
+      runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
+    }
+  }
+
   private fun copyLog() {
     val clipboard = getSystemService(ClipboardManager::class.java)
     clipboard.setPrimaryClip(ClipData.newPlainText("Tupo Vision log", Engine.logText()))
@@ -158,6 +257,9 @@ private fun Screen(
     onStart: () -> Unit,
     onCopyLog: () -> Unit,
     onNotificationAccess: () -> Unit,
+    onAutoStartChange: (Boolean) -> Unit,
+    onPinShortcut: () -> Unit,
+    onAssistantSettings: () -> Unit,
 ) {
   Column(
       modifier =
@@ -183,7 +285,13 @@ private fun Screen(
     GlassesSection(state, onGrantPermissions, onInstallMetaAi, onRegister, onUnregister)
     AssistantSection(state)
     if (!state.liveMode) ChatGptSection(state, onSignIn)
-    SettingsSection(state, onNotificationAccess)
+    SettingsSection(
+        state,
+        onNotificationAccess,
+        onAutoStartChange,
+        onPinShortcut,
+        onAssistantSettings,
+    )
     LogSection(state, onCopyLog)
   }
 }
@@ -297,6 +405,30 @@ private fun AssistantSection(state: UiState) {
         onChange = { Engine.setLiveMode(it) },
     )
     if (state.liveMode) {
+      var voiceExpanded by remember { mutableStateOf(false) }
+      Box {
+        OutlinedButton(
+            onClick = { voiceExpanded = true },
+            enabled = !state.running,
+        ) {
+          Text("Voice: ${GeminiLive.voiceLabel(state.geminiVoice)}")
+        }
+        DropdownMenu(
+            expanded = voiceExpanded,
+            onDismissRequest = { voiceExpanded = false },
+            modifier = Modifier.heightIn(max = 360.dp),
+        ) {
+          GeminiLive.VOICES.forEach { option ->
+            DropdownMenuItem(
+                text = { Text(option.label) },
+                onClick = {
+                  Engine.setGeminiVoice(option.id)
+                  voiceExpanded = false
+                },
+            )
+          }
+        }
+      }
       StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
       if (state.geminiKeySet) {
         TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }
@@ -372,24 +504,64 @@ private fun ChatGptSection(state: UiState, onSignIn: () -> Unit) {
 }
 
 @Composable
-private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
+private fun SettingsSection(
+    state: UiState,
+    onNotificationAccess: () -> Unit,
+    onAutoStartChange: (Boolean) -> Unit,
+    onPinShortcut: () -> Unit,
+    onAssistantSettings: () -> Unit,
+) {
   Section("Settings") {
     Text(
         "Change these while the conversation is stopped; they apply from the next start.",
         style = MaterialTheme.typography.bodySmall,
     )
     SettingSwitch(
-        title = "Standby (experimental)",
+        title = "Auto-start Gemini Live on open",
         subtitle =
-            "Start and stop from the glasses. In Meta AI, assign Tap and hold to Music. " +
-                "When the music app starts while the phone is locked or its screen is off, " +
-                "this app pauses it and toggles the conversation. Music you start with the " +
-                "phone in your hand, or that plays through a car or other headphones, is " +
-                "left alone. Switch on with the glasses on." +
+            "Starts Gemini Live as soon as Tupo Vision opens (works on the lock screen too). " +
+                "Map double-press of your phone's Side / Power button to Open app → Tupo Vision.",
+        checked = state.autoStartGemini,
+        enabled = true,
+        onChange = onAutoStartChange,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      OutlinedButton(onClick = onPinShortcut, modifier = Modifier.weight(1f)) {
+        Text("Pin shortcut")
+      }
+      OutlinedButton(onClick = onAssistantSettings, modifier = Modifier.weight(1f)) {
+        Text("Side-press assist")
+      }
+    }
+    Text(
+        "Side-press assist sets Tupo Vision as your Digital Assistant so press-and-hold on the " +
+            "Side / Power button toggles Gemini Live. You can also add the Gemini Live Quick " +
+            "Settings tile.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    SettingSwitch(
+        title = "Standby — glasses side press (tap & hold)",
+        subtitle =
+            "Start and stop Gemini Live from your Ray-Ban Meta glasses. In the Meta AI app, " +
+                "assign Tap and hold to a music app (e.g. Spotify). When you tap and hold the " +
+                "right temple, Tupo Vision pauses the music and toggles the conversation. " +
+                "Switch on with the glasses on." +
                 if (state.standbyAudio.isNotEmpty()) "\nFollowing: ${state.standbyAudio}" else "",
         checked = state.standby,
         enabled = true,
         onChange = { Engine.setStandby(it) },
+    )
+    SettingSwitch(
+        title = "Standby works with screen on",
+        subtitle =
+            "Off: ignores music started while using your phone so Spotify still works normally. " +
+                "On: temple tap-and-hold toggles Gemini Live even when the phone is unlocked.",
+        checked = state.standbyScreenOn,
+        enabled = true,
+        onChange = { Engine.setStandbyScreenOn(it) },
     )
     if (!state.mediaAccess) {
       OutlinedButton(onClick = onNotificationAccess) { Text("Grant notification access") }
@@ -399,6 +571,32 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
               "Android Settings → Apps → Tupo Vision → ⋮ → Allow restricted settings first.",
           style = MaterialTheme.typography.bodySmall,
       )
+    }
+    var triggerExpanded by remember { mutableStateOf(false) }
+    val presetLabel =
+        MediaWatch.TRIGGER_PRESETS.firstOrNull { it.packageName == state.triggerPackage }?.label
+            ?: "Custom"
+    Box {
+      OutlinedButton(
+          onClick = { triggerExpanded = true },
+          enabled = !state.standby,
+      ) {
+        Text("Trigger app: $presetLabel")
+      }
+      DropdownMenu(
+          expanded = triggerExpanded,
+          onDismissRequest = { triggerExpanded = false },
+      ) {
+        MediaWatch.TRIGGER_PRESETS.forEach { preset ->
+          DropdownMenuItem(
+              text = { Text(preset.label) },
+              onClick = {
+                Engine.setTriggerPackage(preset.packageName)
+                triggerExpanded = false
+              },
+          )
+        }
+      }
     }
     OutlinedTextField(
         value = state.triggerPackage,
