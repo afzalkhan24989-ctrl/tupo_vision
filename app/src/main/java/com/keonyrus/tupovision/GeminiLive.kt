@@ -35,6 +35,7 @@ import org.json.JSONObject
 class GeminiLive(
     private val apiKey: String,
     private val instructions: String,
+    private val voiceName: String = "",
     private val resumeHandle: String?,
     /** False sends only the fields every Live model accepts, as a fallback when setup is refused. */
     private val fullSetup: Boolean,
@@ -45,6 +46,8 @@ class GeminiLive(
     private val frameSource: () -> ByteArray?,
     private val events: Events,
 ) {
+  data class VoiceOption(val id: String, val label: String)
+
   interface Events {
     fun onReady()
 
@@ -69,6 +72,46 @@ class GeminiLive(
 
   companion object {
     const val MODEL = "gemini-3.8-live"
+
+    /** Prebuilt voices supported by the Gemini Live API. Empty id lets the API pick its default. */
+    val VOICES: List<VoiceOption> =
+        listOf(
+            VoiceOption("", "Default"),
+            VoiceOption("Puck", "Puck — Upbeat"),
+            VoiceOption("Charon", "Charon — Informative"),
+            VoiceOption("Kore", "Kore — Firm"),
+            VoiceOption("Fenrir", "Fenrir — Excitable"),
+            VoiceOption("Aoede", "Aoede — Breezy"),
+            VoiceOption("Leda", "Leda — Youthful"),
+            VoiceOption("Orus", "Orus — Firm"),
+            VoiceOption("Zephyr", "Zephyr — Bright"),
+            VoiceOption("Callirrhoe", "Callirrhoe — Easy-going"),
+            VoiceOption("Autonoe", "Autonoe — Bright"),
+            VoiceOption("Enceladus", "Enceladus — Breathy"),
+            VoiceOption("Iapetus", "Iapetus — Clear"),
+            VoiceOption("Umbriel", "Umbriel — Easy-going"),
+            VoiceOption("Algieba", "Algieba — Smooth"),
+            VoiceOption("Despina", "Despina — Smooth"),
+            VoiceOption("Erinome", "Erinome — Clear"),
+            VoiceOption("Algenib", "Algenib — Gravelly"),
+            VoiceOption("Rasalgethi", "Rasalgethi — Informative"),
+            VoiceOption("Laomedeia", "Laomedeia — Upbeat"),
+            VoiceOption("Achernar", "Achernar — Soft"),
+            VoiceOption("Alnilam", "Alnilam — Firm"),
+            VoiceOption("Schedar", "Schedar — Even"),
+            VoiceOption("Gacrux", "Gacrux — Mature"),
+            VoiceOption("Pulcherrima", "Pulcherrima — Forward"),
+            VoiceOption("Achird", "Achird — Friendly"),
+            VoiceOption("Zubenelgenubi", "Zubenelgenubi — Casual"),
+            VoiceOption("Vindemiatrix", "Vindemiatrix — Gentle"),
+            VoiceOption("Sadachbia", "Sadachbia — Lively"),
+            VoiceOption("Sadaltager", "Sadaltager — Knowledgeable"),
+            VoiceOption("Sulafat", "Sulafat — Warm"),
+        )
+
+    fun voiceLabel(id: String): String =
+        VOICES.firstOrNull { it.id == id }?.label ?: id.ifBlank { "Default" }
+
     private const val URL =
         "wss://generativelanguage.googleapis.com/ws/" +
             "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -183,13 +226,22 @@ class GeminiLive(
   }
 
   private fun setupMessage(): String {
+    val generationConfig = JSONObject().put("responseModalities", JSONArray().put("AUDIO"))
+    if (voiceName.isNotBlank() && fullSetup) {
+      generationConfig.put(
+          "speechConfig",
+          JSONObject()
+              .put(
+                  "voiceConfig",
+                  JSONObject()
+                      .put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName)),
+              ),
+      )
+    }
     val setup =
         JSONObject()
             .put("model", "models/$MODEL")
-            .put(
-                "generationConfig",
-                JSONObject().put("responseModalities", JSONArray().put("AUDIO")),
-            )
+            .put("generationConfig", generationConfig)
             .put(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions))),

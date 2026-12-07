@@ -54,10 +54,26 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Long-press Side / Power button (when set as Digital Assistant) or headset button. -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- Pinned home-screen shortcut, Quick Settings tile, or automation triggers. -->
+            <intent-filter>
+                <action android:name="com.keonyrus.tupovision.START_GEMINI_LIVE" />
+                <action android:name="com.keonyrus.tupovision.TOGGLE_GEMINI_LIVE" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <!-- The Meta AI app returns here after registration and permission prompts. -->
             <intent-filter>
@@ -66,7 +82,22 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="tupovision" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Quick Settings tile to start or stop Gemini Live from the shade. -->
+        <service
+            android:name=".GeminiTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat"
+            android:label="@string/tile_gemini_live"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Holds "notification access" for standby; it reads no notifications. -->
         <service

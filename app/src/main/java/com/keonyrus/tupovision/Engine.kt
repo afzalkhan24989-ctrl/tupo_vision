@@ -41,7 +41,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -89,9 +90,12 @@ data class UiState(
     /** True: live voice through Gemini Live. False: ChatGPT plan with on-phone speech. */
     val liveMode: Boolean = false,
     val geminiKeySet: Boolean = false,
+    val geminiVoice: String = "",
+    val autoStartGemini: Boolean = false,
     val bargeIn: Boolean = true,
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
+    val standbyScreenOn: Boolean = false,
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
@@ -149,6 +153,7 @@ object Engine {
   // Live voice
   private var live: GeminiLive? = null
   private var liveHandle: String? = null
+  private var shortcutStartJob: Job? = null
   // 0: full setup resuming the last session, 1: full setup from scratch, 2: bare minimum.
   private var liveAttempt = 0
   private var liveDrops = 0
@@ -168,6 +173,9 @@ object Engine {
           wakeWord = prefs.getString("wake_word", "") ?: "",
           language = prefs.getString("language", null) ?: Locale.getDefault().toLanguageTag(),
           geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
+          geminiVoice = prefs.getString("gemini_voice", "") ?: "",
+          autoStartGemini = prefs.getBoolean("auto_start_gemini", false),
+          standbyScreenOn = prefs.getBoolean("standby_screen_on", false),
           liveMode = prefs.getBoolean("live_mode", false),
           bargeIn = prefs.getBoolean("barge_in", true),
           triggerPackage =
@@ -370,6 +378,17 @@ object Engine {
     prefs().edit().putBoolean("barge_in", value).apply()
   }
 
+  fun setGeminiVoice(value: String) {
+    liveHandle = null
+    update { it.copy(geminiVoice = value) }
+    prefs().edit().putString("gemini_voice", value).apply()
+  }
+
+  fun setAutoStartGemini(value: Boolean) {
+    update { it.copy(autoStartGemini = value) }
+    prefs().edit().putBoolean("auto_start_gemini", value).apply()
+  }
+
   /** The key stays on this phone, encrypted; it is only ever sent to Google. */
   fun setGeminiKey(value: String) {
     val key = value.trim()
@@ -391,6 +410,12 @@ object Engine {
   fun setTriggerPackage(value: String) {
     update { it.copy(triggerPackage = value) }
     prefs().edit().putString("trigger_package", value).apply()
+  }
+
+  fun setStandbyScreenOn(value: Boolean) {
+    update { it.copy(standbyScreenOn = value) }
+    prefs().edit().putBoolean("standby_screen_on", value).apply()
+    MediaWatch.setAllowScreenOn(value)
   }
 
   /**
@@ -419,7 +444,14 @@ object Engine {
       fail("Put the glasses on first: standby follows the Bluetooth audio device in use now")
       return
     }
-    if (!MediaWatch.start(app, _state.value.triggerPackage.trim(), glasses)) {
+    if (
+        !MediaWatch.start(
+            app,
+            _state.value.triggerPackage.trim(),
+            glasses,
+            _state.value.standbyScreenOn,
+        )
+    ) {
       fail("Standby needs notification access. Grant it with the button under the switch.")
       return
     }
@@ -446,6 +478,59 @@ object Engine {
       MediaWatch.beep(starting = true)
       start(null)
     }
+  }
+
+  /**
+   * Starts or stops Gemini Live from a phone shortcut (Side/Power button double-press or
+   * long-press Assist, pinned shortcut, or Quick Settings tile). Returns true when this call
+   * stopped a running session.
+   */
+  fun toggleGeminiLiveFromShortcut(
+      requestPermission: (suspend (Permission) -> PermissionStatus)?,
+  ): Boolean {
+    if (_state.value.running) {
+      log("Shortcut: stopping")
+      MediaWatch.beep(starting = false)
+      stop()
+      return true
+    }
+    startGeminiLiveFromShortcut(requestPermission)
+    return false
+  }
+
+  /**
+   * Switches to Live voice mode and starts Gemini Live. Waits briefly for the glasses SDK to
+   * finish initializing on a cold launch so button shortcuts work even when the app was closed.
+   */
+  fun startGeminiLiveFromShortcut(
+      requestPermission: (suspend (Permission) -> PermissionStatus)?,
+  ) {
+    if (_state.value.running) return
+    refreshEnvironment()
+    if (!_state.value.geminiKeySet) {
+      fail("Save a Gemini API key first")
+      return
+    }
+    if (!_state.value.permissionsGranted) {
+      fail("Grant the Bluetooth and microphone permissions first")
+      return
+    }
+    if (!_state.value.liveMode) setLiveMode(true)
+    shortcutStartJob?.cancel()
+    shortcutStartJob =
+        scope.launch {
+          if (!_state.value.registered) {
+            withTimeoutOrNull(2500) { state.first { it.registered } }
+          }
+          if (_state.value.running) return@launch
+          if (!_state.value.registered) {
+            fail("Link the glasses through Meta AI first")
+            return@launch
+          }
+          log("Shortcut: starting Gemini Live")
+          MediaWatch.beep(starting = true)
+          start(requestPermission)
+        }
   }
 
   fun clearError() {
@@ -626,6 +711,8 @@ object Engine {
 
   private fun shutdown() {
     voiceActive = false
+    shortcutStartJob?.cancel()
+    shortcutStartJob = null
     turnJob?.cancel()
     turnJob = null
     stt?.destroy()
@@ -986,6 +1073,7 @@ object Engine {
         GeminiLive(
             apiKey = key,
             instructions = liveInstructions(),
+            voiceName = _state.value.geminiVoice,
             resumeHandle = if (liveAttempt == 0) liveHandle else null,
             fullSetup = liveAttempt < 2,
             bargeIn = _state.value.bargeIn,
@@ -1012,7 +1100,14 @@ object Engine {
     override fun onReady() = onMain {
       liveDrops = 0
       liveTurnDone = true
-      log(if (liveAttempt < 2) "Gemini Live connected" else "Gemini Live connected, basic setup")
+      val voice = _state.value.geminiVoice
+      log(
+          when {
+            liveAttempt >= 2 -> "Gemini Live connected, basic setup"
+            voice.isNotBlank() -> "Gemini Live connected (voice: $voice)"
+            else -> "Gemini Live connected"
+          },
+      )
       update { it.copy(phase = Phase.LISTENING, error = null) }
     }
 
@@ -1127,7 +1222,11 @@ object Engine {
   private fun prefs(): SharedPreferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
   private fun update(block: (UiState) -> UiState) {
-    _state.update(block)
+    val before = _state.value
+    val after = _state.updateAndGet(block)
+    if (::app.isInitialized && (before.running != after.running || before.phase != after.phase)) {
+      GeminiTileService.requestUpdate(app)
+    }
   }
 
   private fun fail(message: String) {

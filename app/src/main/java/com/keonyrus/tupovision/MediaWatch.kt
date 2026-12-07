@@ -40,7 +40,19 @@ class MediaWatchService : NotificationListenerService()
  * Every media session change is logged as package and state, never titles.
  */
 object MediaWatch {
+  data class TriggerPreset(val label: String, val packageName: String)
+
   const val DEFAULT_TRIGGER = "com.spotify.music"
+
+  val TRIGGER_PRESETS: List<TriggerPreset> =
+      listOf(
+          TriggerPreset("Spotify", "com.spotify.music"),
+          TriggerPreset("Apple Music", "com.apple.android.music"),
+          TriggerPreset("Amazon Music", "com.amazon.mp3"),
+          TriggerPreset("YouTube Music", "com.google.android.apps.youtube.music"),
+          TriggerPreset("Audible", "com.audible.application"),
+      )
+
   // One gesture causes a burst of session changes; it must toggle once.
   private const val DEBOUNCE_MS = 4000L
   private const val SILENCE_MS = 6000L
@@ -49,6 +61,7 @@ object MediaWatch {
   private var manager: MediaSessionManager? = null
   private var component: ComponentName? = null
   private var triggerPackage = DEFAULT_TRIGGER
+  private var allowScreenOn = false
   private var armed = false
   private var lastTriggerAt = 0L
   private var lastIgnoredAt = 0L
@@ -112,11 +125,21 @@ object MediaWatch {
           }
           .getOrNull()
 
+  fun setAllowScreenOn(value: Boolean) {
+    allowScreenOn = value
+  }
+
   /**
    * Call on the main thread, with the glasses on. [glasses] is the Bluetooth audio device to
    * follow, one of [bluetoothOutputs]. Returns false when notification access is missing.
    */
-  fun start(context: Context, trigger: String, glasses: String): Boolean {
+  fun start(
+      context: Context,
+      trigger: String,
+      glasses: String,
+      allowWhenScreenOn: Boolean = false,
+  ): Boolean {
+    allowScreenOn = allowWhenScreenOn
     if (manager != null) return true
     glassesOutput = glasses
     glassesRoute = bluetoothRoute(context)
@@ -201,7 +224,7 @@ object MediaWatch {
   private fun trigger(controller: MediaController) {
     val now = SystemClock.elapsedRealtime()
     if (now - lastTriggerAt < DEBOUNCE_MS) return
-    if (!phonePutAway()) {
+    if (!allowScreenOn && !phonePutAway()) {
       // Someone is using the phone, so this is them starting music, not a gesture.
       if (now - lastIgnoredAt > DEBOUNCE_MS) {
         lastIgnoredAt = now
