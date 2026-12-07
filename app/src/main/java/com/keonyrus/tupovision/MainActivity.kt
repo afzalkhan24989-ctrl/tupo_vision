@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.meta.wearable.dat.camera.types.VideoQuality
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
@@ -213,7 +214,7 @@ class MainActivity : ComponentActivity() {
     if (manager == null || !manager.isRequestPinShortcutSupported) {
       Toast.makeText(
               this,
-              "Long-press the Tupo Vision icon on your home screen to add the Gemini Live shortcut.",
+              "Long-press the Khan Gemini Ray Ban icon on your home screen to add the Gemini Live shortcut.",
               Toast.LENGTH_LONG,
           )
           .show()
@@ -251,7 +252,7 @@ class MainActivity : ComponentActivity() {
 
   private fun copyLog() {
     val clipboard = getSystemService(ClipboardManager::class.java)
-    clipboard.setPrimaryClip(ClipData.newPlainText("Tupo Vision log", Engine.logText()))
+    clipboard.setPrimaryClip(ClipData.newPlainText("Khan Gemini Ray Ban log", Engine.logText()))
   }
 }
 
@@ -279,7 +280,7 @@ private fun Screen(
               .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    Text("Tupo Vision", style = MaterialTheme.typography.headlineSmall)
+    Text("Khan Gemini Ray Ban", style = MaterialTheme.typography.headlineSmall)
 
     val error = state.error
     if (error != null) {
@@ -546,8 +547,8 @@ private fun SettingsSection(
     SettingSwitch(
         title = "Auto-start Gemini Live on open",
         subtitle =
-            "Starts Gemini Live as soon as Tupo Vision opens (works on the lock screen too). " +
-                "Map double-press of your phone's Side / Power button to Open app → Tupo Vision.",
+            "Starts Gemini Live as soon as Khan Gemini Ray Ban opens (works on the lock screen too). " +
+                "Map double-press of your phone's Side / Power button to Open app → Khan Gemini Ray Ban.",
         checked = state.autoStartGemini,
         enabled = true,
         onChange = onAutoStartChange,
@@ -564,7 +565,7 @@ private fun SettingsSection(
       }
     }
     Text(
-        "Side-press assist sets Tupo Vision as your Digital Assistant so press-and-hold on the " +
+        "Side-press assist sets Khan Gemini Ray Ban as your Digital Assistant so press-and-hold on the " +
             "Side / Power button toggles Gemini Live. You can also add the Gemini Live Quick " +
             "Settings tile.",
         style = MaterialTheme.typography.bodySmall,
@@ -574,7 +575,7 @@ private fun SettingsSection(
         subtitle =
             "Start and stop Gemini Live from your Ray-Ban Meta glasses. In the Meta AI app, " +
                 "assign Tap and hold to a music app (e.g. Spotify). When you tap and hold the " +
-                "right temple, Tupo Vision pauses the music and toggles Gemini Live. " +
+                "right temple, Khan Gemini Ray Ban pauses the music and toggles Gemini Live. " +
                 "Switch on with the glasses on." +
                 if (state.standbyAudio.isNotEmpty()) "\nFollowing: ${state.standbyAudio}" else "",
         checked = state.standby,
@@ -610,8 +611,8 @@ private fun SettingsSection(
       }
       if (!state.overlayAccess) {
         Text(
-            "Grant 'Display over other apps' so single tap can open Google Gemini while Tupo " +
-                "Vision is in the background.",
+            "Grant 'Display over other apps' so single tap can open Google Gemini while Khan " +
+                "Gemini Ray Ban is in the background.",
             style = MaterialTheme.typography.bodySmall,
         )
       }
@@ -628,9 +629,9 @@ private fun SettingsSection(
     if (!state.mediaAccess) {
       OutlinedButton(onClick = onNotificationAccess) { Text("Grant notification access") }
       Text(
-          "Android only lets an app see which music app is playing with this access. Tupo " +
-              "Vision reads no notifications. If the switch there is greyed out, open " +
-              "Android Settings → Apps → Tupo Vision → ⋮ → Allow restricted settings first.",
+          "Android only lets an app see which music app is playing with this access. Khan " +
+              "Gemini Ray Ban reads no notifications. If the switch there is greyed out, open " +
+              "Android Settings → Apps → Khan Gemini Ray Ban → ⋮ → Allow restricted settings first.",
           style = MaterialTheme.typography.bodySmall,
       )
     }
@@ -669,9 +670,62 @@ private fun SettingsSection(
         enabled = !state.standby,
         modifier = Modifier.fillMaxWidth(),
     )
+    var audioModeExpanded by remember { mutableStateOf(false) }
+    Box {
+      OutlinedButton(
+          onClick = { audioModeExpanded = true },
+          enabled = !state.running,
+      ) {
+        Text("Live audio: ${state.liveAudioMode.label}")
+      }
+      DropdownMenu(
+          expanded = audioModeExpanded,
+          onDismissRequest = { audioModeExpanded = false },
+      ) {
+        LiveAudioMode.entries.forEach { mode ->
+          DropdownMenuItem(
+              text = { Text(mode.label) },
+              onClick = {
+                Engine.setLiveAudioMode(mode)
+                audioModeExpanded = false
+              },
+          )
+        }
+      }
+    }
+    Text(
+        "Live voice only. 'Phone mic + Glasses speakers' avoids the Meta firmware bug where " +
+            "Bluetooth call mic (HFP) drops the camera after 3–6 seconds, and plays Gemini in " +
+            "your glasses over stereo A2DP. Try 'Glasses mic in-stream' to use the glasses mic " +
+            "without HFP.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    var qualityExpanded by remember { mutableStateOf(false) }
+    Box {
+      OutlinedButton(
+          onClick = { qualityExpanded = true },
+          enabled = !state.running,
+      ) {
+        Text("Camera quality: ${state.videoQuality.name}")
+      }
+      DropdownMenu(
+          expanded = qualityExpanded,
+          onDismissRequest = { qualityExpanded = false },
+      ) {
+        VideoQuality.entries.forEach { q ->
+          DropdownMenuItem(
+              text = { Text(q.name) },
+              onClick = {
+                Engine.setVideoQuality(q)
+                qualityExpanded = false
+              },
+          )
+        }
+      }
+    }
     SettingSwitch(
-        title = "Glasses microphone",
-        subtitle = "Turn off if the glasses hear worse than the phone. The phone listens then.",
+        title = "Glasses microphone (ChatGPT mode)",
+        subtitle = "ChatGPT mode only. Turn off to use the phone microphone instead.",
         checked = state.glassesMic,
         enabled = !state.running,
         onChange = { Engine.setGlassesMic(it) },
