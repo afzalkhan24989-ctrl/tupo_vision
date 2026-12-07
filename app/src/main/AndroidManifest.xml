@@ -14,10 +14,21 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Optional: lets single-tap standby launch the Google Gemini app while Tupo Vision is in the background. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <!-- Meta AI, the companion app of the glasses -->
         <package android:name="com.facebook.stella" />
+        <!-- Google Gemini / Google app for single-tap audio assistant launch -->
+        <package android:name="com.google.android.apps.bard" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <intent>
+            <action android:name="android.intent.action.ASSIST" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VOICE_COMMAND" />
+        </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
