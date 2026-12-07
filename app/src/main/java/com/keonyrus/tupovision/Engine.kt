@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.Settings
 import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.browser.customtabs.CustomTabsIntent
@@ -96,6 +97,8 @@ data class UiState(
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
     val standbyScreenOn: Boolean = false,
+    val singleTapGemini: Boolean = false,
+    val overlayAccess: Boolean = false,
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
@@ -176,6 +179,7 @@ object Engine {
           geminiVoice = prefs.getString("gemini_voice", "") ?: "",
           autoStartGemini = prefs.getBoolean("auto_start_gemini", false),
           standbyScreenOn = prefs.getBoolean("standby_screen_on", false),
+          singleTapGemini = prefs.getBoolean("single_tap_gemini", false),
           liveMode = prefs.getBoolean("live_mode", false),
           bargeIn = prefs.getBoolean("barge_in", true),
           triggerPackage =
@@ -199,6 +203,7 @@ object Engine {
           metaInstalled = metaInstalled,
           permissionsGranted = granted,
           mediaAccess = MediaWatch.hasAccess(app),
+          overlayAccess = Settings.canDrawOverlays(app),
       )
     }
     if (granted) ensureWearables()
@@ -418,6 +423,17 @@ object Engine {
     MediaWatch.setAllowScreenOn(value)
   }
 
+  fun setSingleTapGemini(value: Boolean) {
+    update { it.copy(singleTapGemini = value) }
+    prefs().edit().putBoolean("single_tap_gemini", value).apply()
+    syncSingleTap()
+  }
+
+  private fun syncSingleTap() {
+    val s = _state.value
+    MediaWatch.setSingleTapEnabled(app, s.standby && s.singleTapGemini && !s.running)
+  }
+
   /**
    * Must be switched on from the screen: the background service has to start while the app is
    * visible to be allowed to use the microphone later, when a gesture starts the conversation.
@@ -427,6 +443,7 @@ object Engine {
     if (!value) {
       MediaWatch.stop()
       update { it.copy(standby = false, standbyAudio = "") }
+      syncSingleTap()
       if (!_state.value.running && serviceStarted) {
         KeepAliveService.stop(app)
         serviceStarted = false
@@ -464,19 +481,33 @@ object Engine {
       return
     }
     update { it.copy(standby = true, standbyAudio = glasses) }
+    syncSingleTap()
     log("Standby on, watching ${_state.value.triggerPackage.trim()} while music goes to $glasses")
   }
 
-  /** Called when the standby gesture arrives from the glasses. */
+  /** Called when the standby tap-and-hold gesture arrives from the glasses. */
   fun toggleFromGesture() {
     if (_state.value.running) {
       log("Gesture: stopping")
       MediaWatch.beep(starting = false)
       stop()
     } else {
-      log("Gesture: starting")
+      if (_state.value.geminiKeySet && !_state.value.liveMode) setLiveMode(true)
+      log("Gesture: starting Gemini Live")
       MediaWatch.beep(starting = true)
       start(null)
+    }
+  }
+
+  /** Called on a single temple tap (Bluetooth play/pause) while Standby is active. */
+  fun openGoogleGeminiFromTap() {
+    if (_state.value.running) return
+    MediaWatch.beepTap()
+    val launched = MediaWatch.launchGoogleGemini(app)
+    if (launched != null) {
+      log("Single tap: opened $launched")
+    } else {
+      log("Single tap: could not open Google Gemini (install Google Gemini app or allow background launch)")
     }
   }
 
@@ -561,6 +592,7 @@ object Engine {
       return
     }
     update { it.copy(running = true, phase = Phase.CONNECTING, error = null) }
+    syncSingleTap()
     scope.launch {
       var granted = false
       Wearables.checkPermissionStatus(Permission.CAMERA)
@@ -750,6 +782,7 @@ object Engine {
           streamState = "—",
       )
     }
+    syncSingleTap()
   }
 
   // ---- conversation: voice side ----

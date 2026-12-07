@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
               },
               onPinShortcut = ::pinGeminiShortcut,
               onAssistantSettings = ::openAssistantSettings,
+              onOverlayAccess = ::openOverlayAccess,
           )
         }
       }
@@ -240,6 +241,14 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  private fun openOverlayAccess() {
+    runCatching {
+      startActivity(
+          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+      )
+    }
+  }
+
   private fun copyLog() {
     val clipboard = getSystemService(ClipboardManager::class.java)
     clipboard.setPrimaryClip(ClipData.newPlainText("Tupo Vision log", Engine.logText()))
@@ -260,6 +269,7 @@ private fun Screen(
     onAutoStartChange: (Boolean) -> Unit,
     onPinShortcut: () -> Unit,
     onAssistantSettings: () -> Unit,
+    onOverlayAccess: () -> Unit,
 ) {
   Column(
       modifier =
@@ -291,6 +301,7 @@ private fun Screen(
         onAutoStartChange,
         onPinShortcut,
         onAssistantSettings,
+        onOverlayAccess,
     )
     LogSection(state, onCopyLog)
   }
@@ -429,6 +440,21 @@ private fun AssistantSection(state: UiState) {
           }
         }
       }
+      OutlinedTextField(
+          value = state.geminiVoice,
+          onValueChange = { Engine.setGeminiVoice(it.trim()) },
+          label = { Text("Voice name / custom ID (optional)") },
+          supportingText = {
+            Text(
+                "Pick from the list above or enter any Gemini Live API voice ID. " +
+                    "Note: Google's Gemini API exposes these 30 voices (not the Gemini app's " +
+                    "'Orbit' name; Fenrir, Orus, or Charon are the closest deep/energetic voices).",
+            )
+          },
+          singleLine = true,
+          enabled = !state.running,
+          modifier = Modifier.fillMaxWidth(),
+      )
       StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
       if (state.geminiKeySet) {
         TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }
@@ -510,6 +536,7 @@ private fun SettingsSection(
     onAutoStartChange: (Boolean) -> Unit,
     onPinShortcut: () -> Unit,
     onAssistantSettings: () -> Unit,
+    onOverlayAccess: () -> Unit,
 ) {
   Section("Settings") {
     Text(
@@ -547,13 +574,48 @@ private fun SettingsSection(
         subtitle =
             "Start and stop Gemini Live from your Ray-Ban Meta glasses. In the Meta AI app, " +
                 "assign Tap and hold to a music app (e.g. Spotify). When you tap and hold the " +
-                "right temple, Tupo Vision pauses the music and toggles the conversation. " +
+                "right temple, Tupo Vision pauses the music and toggles Gemini Live. " +
                 "Switch on with the glasses on." +
                 if (state.standbyAudio.isNotEmpty()) "\nFollowing: ${state.standbyAudio}" else "",
         checked = state.standby,
         enabled = true,
         onChange = { Engine.setStandby(it) },
     )
+    SettingSwitch(
+        title = "Single tap opens Google Gemini",
+        subtitle =
+            "When Standby is on and Gemini Live is stopped, a single temple tap (Bluetooth " +
+                "play/pause) opens the Google Gemini app (audio only, using your Gemini app " +
+                "voice like Orbit). Tap & hold still starts/stops Gemini Live with glasses camera.",
+        checked = state.singleTapGemini,
+        enabled = true,
+        onChange = { Engine.setSingleTapGemini(it) },
+    )
+    if (state.singleTapGemini) {
+      Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (!state.overlayAccess) {
+          OutlinedButton(onClick = onOverlayAccess, modifier = Modifier.weight(1f)) {
+            Text("Allow background launch")
+          }
+        }
+        OutlinedButton(
+            onClick = { Engine.openGoogleGeminiFromTap() },
+            modifier = Modifier.weight(1f),
+        ) {
+          Text("Test Google Gemini")
+        }
+      }
+      if (!state.overlayAccess) {
+        Text(
+            "Grant 'Display over other apps' so single tap can open Google Gemini while Tupo " +
+                "Vision is in the background.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+      }
+    }
     SettingSwitch(
         title = "Standby works with screen on",
         subtitle =

@@ -3,8 +3,12 @@ package com.keonyrus.tupovision
 import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.MediaRouter
 import android.media.ToneGenerator
 import android.media.session.MediaController
@@ -17,6 +21,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.view.KeyEvent
 
 /**
  * Exists only so the user can grant this app "notification access", which Android requires before
@@ -171,6 +176,7 @@ object MediaWatch {
       runCatching { controller.unregisterCallback(callback) }
     }
     watched.clear()
+    appContext?.let { setSingleTapEnabled(it, false) }
   }
 
   private fun onSessions(controllers: List<MediaController>) {
@@ -182,6 +188,7 @@ object MediaWatch {
       }
     }
     for (controller in controllers) {
+      if (controller.packageName == appContext?.packageName) continue
       if (controller.sessionToken in watched) continue
       val callback =
           object : MediaController.Callback() {
@@ -287,5 +294,167 @@ object MediaWatch {
           }
         }
         .start()
+  }
+
+  /** Distinct short tone when a single tap launches Google Gemini. */
+  fun beepTap() {
+    Thread {
+          runCatching {
+            val tones = ToneGenerator(AudioManager.STREAM_MUSIC, 70)
+            tones.startTone(ToneGenerator.TONE_PROP_ACK, 180)
+            Thread.sleep(300)
+            tones.release()
+          }
+        }
+        .start()
+  }
+
+  // ---- single-tap Bluetooth media button → Google Gemini ----
+
+  private const val SINGLE_TAP_DEBOUNCE_MS = 1500L
+  private const val SILENCE_RATE = 16000
+  private var tapSession: MediaSession? = null
+  private var lastTapAt = 0L
+
+  /**
+   * Claims Bluetooth play/pause media buttons (single tap on the glasses temple) so a single tap
+   * launches the Google Gemini app while no Tupo Vision Gemini Live session is running.
+   */
+  fun setSingleTapEnabled(context: Context, enabled: Boolean) {
+    if (!enabled) {
+      val current = tapSession ?: return
+      tapSession = null
+      runCatching {
+        current.isActive = false
+        current.release()
+      }
+      return
+    }
+    if (tapSession != null) return
+    val created = MediaSession(context.applicationContext, "TupoVisionSingleTap")
+    created.setCallback(
+        object : MediaSession.Callback() {
+          override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+            @Suppress("DEPRECATION")
+            val event = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+            if (event != null && event.action == KeyEvent.ACTION_DOWN) {
+              val name = KeyEvent.keyCodeToString(event.keyCode).removePrefix("KEYCODE_")
+              Engine.log("Glasses button: $name")
+              when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY,
+                KeyEvent.KEYCODE_MEDIA_PAUSE,
+                KeyEvent.KEYCODE_HEADSETHOOK -> triggerSingleTap()
+              }
+            }
+            return true
+          }
+
+          override fun onPlay() {
+            Engine.log("Glasses button: PLAY")
+            triggerSingleTap()
+          }
+
+          override fun onPause() {
+            Engine.log("Glasses button: PAUSE")
+            triggerSingleTap()
+          }
+        },
+        handler,
+    )
+    created.setPlaybackState(
+        PlaybackState.Builder()
+            .setActions(
+                PlaybackState.ACTION_PLAY or
+                    PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY_PAUSE,
+            )
+            .setState(PlaybackState.STATE_PAUSED, 0L, 0f)
+            .build(),
+    )
+    created.isActive = true
+    tapSession = created
+    playSilence()
+  }
+
+  private fun triggerSingleTap() {
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastTapAt < SINGLE_TAP_DEBOUNCE_MS) return
+    lastTapAt = now
+    Engine.openGoogleGeminiFromTap()
+  }
+
+  /** Half a second of silent media playback so Android routes Bluetooth media taps to this session. */
+  private fun playSilence() {
+    Thread {
+          runCatching {
+            val samples = ByteArray(SILENCE_RATE)
+            val track =
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(SILENCE_RATE)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(samples.size)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+            track.write(samples, 0, samples.size)
+            track.play()
+            Thread.sleep(500)
+            track.stop()
+            track.release()
+          }
+        }
+        .start()
+  }
+
+  /**
+   * Launches Google Gemini (preferring the voice Assist overlay on Google app, then the Gemini
+   * app itself). Returns a label describing what launched, or null if nothing could handle it.
+   */
+  fun launchGoogleGemini(context: Context): String? {
+    val pm = context.packageManager
+    val candidates =
+        listOf(
+            "Google Gemini Assist" to
+                Intent(Intent.ACTION_ASSIST)
+                    .setPackage("com.google.android.googlequicksearchbox"),
+            "Gemini Assist" to
+                Intent(Intent.ACTION_ASSIST).setPackage("com.google.android.apps.bard"),
+            "Google Voice Command" to
+                Intent(Intent.ACTION_VOICE_COMMAND)
+                    .setPackage("com.google.android.googlequicksearchbox"),
+            "Google Gemini app" to pm.getLaunchIntentForPackage("com.google.android.apps.bard"),
+        )
+    for ((label, rawIntent) in candidates) {
+      val intent = rawIntent ?: continue
+      if (intent.resolveActivity(pm) == null) continue
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      if (runCatching { context.startActivity(intent) }.isSuccess) return label
+    }
+    // Final fallback: any other ASSIST activity that is not Tupo Vision itself.
+    val assist = Intent(Intent.ACTION_ASSIST)
+    val other =
+        pm.queryIntentActivities(assist, 0)
+            .firstOrNull { it.activityInfo.packageName != context.packageName }
+    if (other != null) {
+      val fallback =
+          Intent(Intent.ACTION_ASSIST)
+              .setClassName(other.activityInfo.packageName, other.activityInfo.name)
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      if (runCatching { context.startActivity(fallback) }.isSuccess) {
+        return other.activityInfo.packageName
+      }
+    }
+    return null
   }
 }
