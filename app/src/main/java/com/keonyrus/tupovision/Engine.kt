@@ -110,8 +110,8 @@ data class UiState(
     val bargeIn: Boolean = true,
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
     val standby: Boolean = false,
-    val standbyScreenOn: Boolean = false,
-    val singleTapGemini: Boolean = false,
+    val standbyScreenOn: Boolean = true,
+    val singleTapGemini: Boolean = true,
     val overlayAccess: Boolean = false,
     val standbyAudio: String = "",
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
@@ -198,8 +198,8 @@ object Engine {
           geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
           geminiVoice = prefs.getString("gemini_voice", "") ?: "",
           autoStartGemini = prefs.getBoolean("auto_start_gemini", false),
-          standbyScreenOn = prefs.getBoolean("standby_screen_on", false),
-          singleTapGemini = prefs.getBoolean("single_tap_gemini", false),
+          standbyScreenOn = prefs.getBoolean("standby_screen_on", true),
+          singleTapGemini = prefs.getBoolean("single_tap_gemini", true),
           liveMode = prefs.getBoolean("live_mode", false),
           bargeIn = prefs.getBoolean("barge_in", true),
           triggerPackage =
@@ -459,9 +459,14 @@ object Engine {
     syncSingleTap()
   }
 
-  private fun syncSingleTap() {
+  private fun syncSingleTap(delayClaimMs: Long = 0L) {
     val s = _state.value
-    MediaWatch.setSingleTapEnabled(app, s.standby && s.singleTapGemini && !s.running)
+    MediaWatch.setTapSessionEnabled(
+        context = app,
+        enabled = s.standby && !s.running,
+        handleSingleTap = s.singleTapGemini,
+        delayClaimMs = delayClaimMs,
+    )
   }
 
   /**
@@ -853,7 +858,7 @@ object Engine {
           streamState = "—",
       )
     }
-    syncSingleTap()
+    syncSingleTap(delayClaimMs = 450L)
   }
 
   // ---- conversation: voice side ----

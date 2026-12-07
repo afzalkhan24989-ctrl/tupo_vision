@@ -571,11 +571,10 @@ private fun SettingsSection(
         style = MaterialTheme.typography.bodySmall,
     )
     SettingSwitch(
-        title = "Standby — glasses side press (tap & hold)",
+        title = "Standby — glasses gestures",
         subtitle =
-            "Start and stop Gemini Live from your Ray-Ban Meta glasses. In the Meta AI app, " +
-                "assign Tap and hold to a music app (e.g. Spotify). When you tap and hold the " +
-                "right temple, Khan Gemini Ray Ban pauses the music and toggles Gemini Live. " +
+            "Start and stop Gemini Live right from your Ray-Ban Meta temple: double-tap " +
+                "(MEDIA_NEXT) or tap & hold (with Meta AI Tap and hold set to Spotify). " +
                 "Switch on with the glasses on." +
                 if (state.standbyAudio.isNotEmpty()) "\nFollowing: ${state.standbyAudio}" else "",
         checked = state.standby,
@@ -585,9 +584,9 @@ private fun SettingsSection(
     SettingSwitch(
         title = "Single tap opens Google Gemini",
         subtitle =
-            "When Standby is on and Gemini Live is stopped, a single temple tap (Bluetooth " +
-                "play/pause) opens the Google Gemini app (audio only, using your Gemini app " +
-                "voice like Orbit). Tap & hold still starts/stops Gemini Live with glasses camera.",
+            "When Standby is on and Gemini Live is stopped: single tap opens Google Gemini " +
+                "(audio only, Orbit voice), while double tap or tap & hold starts Gemini Live " +
+                "with the glasses camera.",
         checked = state.singleTapGemini,
         enabled = true,
         onChange = { Engine.setSingleTapGemini(it) },
