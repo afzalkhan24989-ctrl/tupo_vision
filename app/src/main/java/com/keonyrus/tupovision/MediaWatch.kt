@@ -176,7 +176,7 @@ object MediaWatch {
       runCatching { controller.unregisterCallback(callback) }
     }
     watched.clear()
-    appContext?.let { setSingleTapEnabled(it, false) }
+    appContext?.let { setTapSessionEnabled(it, enabled = false, handleSingleTap = false) }
   }
 
   private fun onSessions(controllers: List<MediaController>) {
@@ -309,18 +309,27 @@ object MediaWatch {
         .start()
   }
 
-  // ---- single-tap Bluetooth media button → Google Gemini ----
+  // ---- glasses Bluetooth taps: single tap → Google Gemini, double tap → Gemini Live ----
 
-  private const val SINGLE_TAP_DEBOUNCE_MS = 1500L
+  private const val TAP_DEBOUNCE_MS = 1500L
   private const val SILENCE_RATE = 16000
   private var tapSession: MediaSession? = null
+  private var singleTapEnabled = false
   private var lastTapAt = 0L
+  private var lastDoubleTapAt = 0L
 
   /**
-   * Claims Bluetooth play/pause media buttons (single tap on the glasses temple) so a single tap
-   * launches the Google Gemini app while no Tupo Vision Gemini Live session is running.
+   * Claims Bluetooth media buttons while Standby is active and no Gemini Live session is running:
+   * - Double tap (MEDIA_NEXT) starts Gemini Live with the glasses camera.
+   * - Single tap (MEDIA_PLAY/PAUSE) opens Google Gemini (audio only) when [handleSingleTap] is on.
    */
-  fun setSingleTapEnabled(context: Context, enabled: Boolean) {
+  fun setTapSessionEnabled(
+      context: Context,
+      enabled: Boolean,
+      handleSingleTap: Boolean,
+      delayClaimMs: Long = 0L,
+  ) {
+    singleTapEnabled = handleSingleTap
     if (!enabled) {
       val current = tapSession ?: return
       tapSession = null
@@ -330,7 +339,10 @@ object MediaWatch {
       }
       return
     }
-    if (tapSession != null) return
+    if (tapSession != null) {
+      if (delayClaimMs > 0L) playSilence(delayClaimMs)
+      return
+    }
     val created = MediaSession(context.applicationContext, "TupoVisionSingleTap")
     created.setCallback(
         object : MediaSession.Callback() {
@@ -341,10 +353,11 @@ object MediaWatch {
               val name = KeyEvent.keyCodeToString(event.keyCode).removePrefix("KEYCODE_")
               Engine.log("Glasses button: $name")
               when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT -> triggerDoubleTap()
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                 KeyEvent.KEYCODE_MEDIA_PLAY,
                 KeyEvent.KEYCODE_MEDIA_PAUSE,
-                KeyEvent.KEYCODE_HEADSETHOOK -> triggerSingleTap()
+                KeyEvent.KEYCODE_HEADSETHOOK -> if (singleTapEnabled) triggerSingleTap()
               }
             }
             return true
@@ -352,12 +365,17 @@ object MediaWatch {
 
           override fun onPlay() {
             Engine.log("Glasses button: PLAY")
-            triggerSingleTap()
+            if (singleTapEnabled) triggerSingleTap()
           }
 
           override fun onPause() {
             Engine.log("Glasses button: PAUSE")
-            triggerSingleTap()
+            if (singleTapEnabled) triggerSingleTap()
+          }
+
+          override fun onSkipToNext() {
+            Engine.log("Glasses button: SKIP_NEXT")
+            triggerDoubleTap()
           }
         },
         handler,
@@ -367,27 +385,37 @@ object MediaWatch {
             .setActions(
                 PlaybackState.ACTION_PLAY or
                     PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE,
+                    PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT,
             )
             .setState(PlaybackState.STATE_PAUSED, 0L, 0f)
             .build(),
     )
     created.isActive = true
     tapSession = created
-    playSilence()
+    playSilence(delayClaimMs)
   }
 
   private fun triggerSingleTap() {
     val now = SystemClock.elapsedRealtime()
-    if (now - lastTapAt < SINGLE_TAP_DEBOUNCE_MS) return
+    if (now - lastTapAt < TAP_DEBOUNCE_MS) return
     lastTapAt = now
     Engine.openGoogleGeminiFromTap()
   }
 
+  private fun triggerDoubleTap() {
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastDoubleTapAt < TAP_DEBOUNCE_MS) return
+    lastDoubleTapAt = now
+    Engine.toggleFromGesture()
+  }
+
   /** Half a second of silent media playback so Android routes Bluetooth media taps to this session. */
-  private fun playSilence() {
+  private fun playSilence(delayMs: Long = 0L) {
     Thread {
           runCatching {
+            if (delayMs > 0L) Thread.sleep(delayMs)
+            if (tapSession == null) return@runCatching
             val samples = ByteArray(SILENCE_RATE)
             val track =
                 AudioTrack.Builder()
